@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+venv/
+**/venv/
+.env
+**/.env
+*.db
+*.sqlite3
+
+# Java / Maven
+target/
+**/target/
+*.jar
+*.class
+.idea/
+*.iml
+.vscode/

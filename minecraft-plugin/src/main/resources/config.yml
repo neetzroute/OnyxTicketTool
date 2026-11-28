@@ -1,0 +1,20 @@
+supabase:
+  url: "https://txabnyyvoazhavawltek.supabase.co"
+  api-key: "sb_publishable_8-rsey2XIcOanwI3CRcULQ_5nz-Xja6"
+  table: "whitelist"
+  sync-interval-seconds: 30
+
+settings:
+  case-insensitive: true
+  debug: false
+
+messages:
+  prefix: "&8[&bOnyx&8] "
+  not-whitelisted: "&c&lВЫ НЕ В БЕЛОМ СПИСКЕ!\n\n&7Ваш игровой никнейм отсутствует в вайтлисте сервера.\n&7Подать заявку на проходку можно в нашем Discord: &bdiscord.gg/your_server"
+  kick-revoked: "&c&lДОСТУП ОТОЗВАН!\n\n&7Вы были исключены из белого списка сервера,\n&7так как покинули наш Discord-сервер или у вас была снята роль."
+  reload-success: "&aКонфигурация и белый список успешно синхронизированы! &7(В вайтлисте: &e%count%&7 игроков)"
+  reload-failed: "&cОшибка синхронизации с Supabase! Проверьте настройки в config.yml и консоль сервера."
+  no-permission: "&cУ вас нет прав для выполнения этой команды!"
+  check-whitelisted: "&aИгрок &e%player% &aнаходится в белом списке сервера!"
+  check-not-whitelisted: "&cИгрок &e%player% &cНЕ находится в белом списке сервера."
+  list-header: "&6=== Белый список сервера (%count% игроков) ==="
