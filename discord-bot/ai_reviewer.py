@@ -41,7 +41,12 @@ async def call_gemini(prompt: str, expect_json: bool = True) -> str:
     if not config.GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY не указан в .env")
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{config.AI_MODEL_NAME}:generateContent?key={config.GEMINI_API_KEY}"
+    models_to_try = [config.AI_MODEL_NAME, "gemini-3.8-flash", "gemini-2.5-flash", "gemini-1.5-flash"]
+    unique_models = []
+    for m in models_to_try:
+        if m and m not in unique_models:
+            unique_models.append(m)
+
     payload = {
         "contents": [
             {
@@ -55,19 +60,33 @@ async def call_gemini(prompt: str, expect_json: bool = True) -> str:
     if expect_json:
         payload["generationConfig"]["responseMimeType"] = "application/json"
 
+    last_error = None
     async with aiohttp.ClientSession() as session:
-        async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=25)) as resp:
-            if resp.status != 200:
-                err_text = await resp.text()
-                raise RuntimeError(f"Gemini API error {resp.status}: {err_text}")
-            data = await resp.json()
-            candidates = data.get("candidates", [])
-            if not candidates:
-                raise RuntimeError("Gemini вернул пустой список candidates")
-            parts = candidates[0].get("content", {}).get("parts", [])
-            if not parts:
-                raise RuntimeError("Gemini вернул пустой parts")
-            return parts[0].get("text", "")
+        for model in unique_models:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={config.GEMINI_API_KEY}"
+            try:
+                async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=25)) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        candidates = data.get("candidates", [])
+                        if not candidates:
+                            raise RuntimeError("Gemini вернул пустой список candidates")
+                        parts = candidates[0].get("content", {}).get("parts", [])
+                        if not parts:
+                            raise RuntimeError("Gemini вернул пустой parts")
+                        return parts[0].get("text", "")
+                    elif resp.status == 404:
+                        last_error = await resp.text()
+                        continue
+                    else:
+                        err_text = await resp.text()
+                        raise RuntimeError(f"Gemini API error {resp.status}: {err_text}")
+            except Exception as e:
+                if model == unique_models[-1]:
+                    raise e
+                last_error = e
+
+    raise RuntimeError(f"Не удалось получить ответ ни от одной модели Gemini: {last_error}")
 
 async def generate_quiz() -> list[dict]:
     prompt = f"""
