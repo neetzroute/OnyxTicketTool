@@ -11,6 +11,7 @@ import config
 import texts
 import database
 import supabase_client
+import ai_reviewer
 from views.tickets import (
     MainMenuTicketView,
     AppTicketView,
@@ -40,6 +41,7 @@ def format_datetime(dt_val) -> str:
 class TicketManager(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self.active_quizzes = {}
 
     @app_commands.command(
         name="setup-tickets",
@@ -158,6 +160,53 @@ class TicketManager(commands.Cog):
             f"✅ Ваша заявка успешно создана в канале {channel.mention}!",
             ephemeral=True
         )
+
+        asyncio.create_task(self._start_ai_review(channel, interaction.user, nickname, q1))
+
+    async def _start_ai_review(self, channel: discord.TextChannel, applicant: discord.User | discord.Member, nickname: str, age_text: str):
+        if not config.GEMINI_API_KEY:
+            return
+
+        age = ai_reviewer.extract_age(age_text)
+        if age is not None and age < 13:
+            staff_role = channel.guild.get_role(config.ROLE_APP_PING_ID)
+            staff_ping = staff_role.mention if staff_role else "Администрация"
+            warning_embed = discord.Embed(
+                title="⚠️ Возрастной порог (< 13 лет)",
+                description=(
+                    f"Кандидат {applicant.mention} указал возраст: **{age} лет** (минимальный порог: 13 лет).\n"
+                    f"Автоматическая проверка приостановлена. {staff_ping}, примите решение вручную."
+                ),
+                color=texts.COLOR_WARNING
+            )
+            await channel.send(content=f"⚠️ {staff_ping}", embed=warning_embed)
+            return
+
+        questions = await ai_reviewer.generate_quiz()
+        self.active_quizzes[channel.id] = {
+            "user_id": applicant.id,
+            "nickname": nickname,
+            "questions": questions,
+            "current_index": 0,
+            "processing": False
+        }
+
+        quiz_embed = discord.Embed(
+            title="🤖 Проверка знаний правил сервера",
+            description=(
+                f"👋 Привет, {applicant.mention}!\n\n"
+                "Перед вступлением на сервер ознакомьтесь с правилами проекта:\n"
+                "📖 **[Вики правил Onyx](https://dedys-s-organization.gitbook.io/onyx-wiki/pravila-servera/vstuplenie)**\n\n"
+                "Я задам вам **3 контрольных вопроса** по правилам (по очереди).\n"
+                "Для прохождения достаточно правильно ответить **хотя бы на 1 вопрос**!\n"
+                "Отвечайте прямо в этот чат своими словами."
+            ),
+            color=texts.COLOR_PRIMARY
+        )
+        first_q = questions[0]["question"]
+        quiz_embed.add_field(name="❓ Вопрос 1 из 3", value=f"**{first_q}**", inline=False)
+        quiz_embed.set_footer(text="Onyx AI Reviewer • Ответы есть на вики правил")
+        await channel.send(embed=quiz_embed)
 
     async def create_support_channel(
         self,
@@ -337,12 +386,32 @@ class TicketManager(commands.Cog):
             ephemeral=True
         )
 
-    async def process_application_acceptance(self, interaction: discord.Interaction):
-        await interaction.response.defer()
+    async def process_application_acceptance(
+        self,
+        interaction: discord.Interaction | None = None,
+        channel: discord.TextChannel | None = None,
+        moderator_mention: str = "🤖 Onyx AI"
+    ):
+        if interaction:
+            await interaction.response.defer()
+            target_channel = interaction.channel
+            moderator_text = interaction.user.mention
+            closer = interaction.user
+        else:
+            target_channel = channel
+            moderator_text = moderator_mention
+            closer = target_channel.guild.me if target_channel else None
 
-        ticket = await database.get_ticket(interaction.channel_id)
+        if not target_channel or not closer:
+            return
+
+        if target_channel.id in self.active_quizzes:
+            del self.active_quizzes[target_channel.id]
+
+        ticket = await database.get_ticket(target_channel.id)
         if not ticket:
-            await interaction.followup.send("❌ Запись о тикете не найдена в базе данных.", ephemeral=True)
+            if interaction:
+                await interaction.followup.send("❌ Запись о тикете не найдена в базе данных.", ephemeral=True)
             return
 
         nickname = ticket.get("minecraft_nick") or "Unknown"
@@ -352,7 +421,7 @@ class TicketManager(commands.Cog):
             nickname=nickname
         )
 
-        guild = interaction.guild
+        guild = target_channel.guild
         applicant = guild.get_member(ticket["user_id"])
         if not applicant:
             try:
@@ -399,11 +468,11 @@ class TicketManager(commands.Cog):
             timestamp=discord.utils.utcnow()
         )
         embed.add_field(name="🎮 Игровой ник", value=f"`{nickname}`", inline=True)
-        embed.add_field(name="🛡️ Модератор", value=interaction.user.mention, inline=True)
+        embed.add_field(name="🛡️ Модератор", value=moderator_text, inline=True)
         embed.add_field(name="📡 Статус вайтлиста", value=f"{supabase_msg}{role_msg}", inline=False)
         embed.set_footer(text="Onyx Whitelist • Supabase")
 
-        await interaction.channel.send(
+        await target_channel.send(
             content=applicant.mention if applicant else None,
             embed=embed
         )
@@ -413,7 +482,7 @@ class TicketManager(commands.Cog):
                 dm_embed = discord.Embed(
                     title="🎉 Ваша заявка одобрена!",
                     description=(
-                        f"Поздравляем! Ваша заявка на сервере **{guild.name}** была принята модератором {interaction.user.mention}!\n\n"
+                        f"Поздравляем! Ваша заявка на сервере **{guild.name}** была принята ({moderator_text})!\n\n"
                         f"**Игровой никнейм:** `{nickname}`\n"
                         f"{supabase_msg}\n\n"
                         "Желаем приятной игры на сервере!"
@@ -424,31 +493,48 @@ class TicketManager(commands.Cog):
             except (discord.Forbidden, discord.HTTPException):
                 pass
 
-        await interaction.channel.send("⏳ **Заявка одобрена.** Канал будет залогирован и автоматически удален через 5 секунд...")
+        await target_channel.send("⏳ **Заявка одобрена.** Канал будет залогирован и автоматически удален через 5 секунд...")
 
         await asyncio.sleep(5)
         await self._archive_and_delete_channel(
-            channel=interaction.channel,
+            channel=target_channel,
             ticket=ticket,
-            closer=interaction.user
+            closer=closer
         )
 
     async def process_application_rejection(
         self,
-        interaction: discord.Interaction,
-        reason: str,
-        message_id: int
+        interaction: discord.Interaction | None = None,
+        reason: str = "Не указана",
+        message_id: int | None = None,
+        channel: discord.TextChannel | None = None,
+        moderator_mention: str = "🤖 Onyx AI"
     ):
-        await interaction.response.defer()
+        if interaction:
+            await interaction.response.defer()
+            target_channel = interaction.channel
+            moderator_text = interaction.user.mention
+            closer = interaction.user
+        else:
+            target_channel = channel
+            moderator_text = moderator_mention
+            closer = target_channel.guild.me if target_channel else None
 
-        ticket = await database.get_ticket(interaction.channel_id)
+        if not target_channel or not closer:
+            return
+
+        if target_channel.id in self.active_quizzes:
+            del self.active_quizzes[target_channel.id]
+
+        ticket = await database.get_ticket(target_channel.id)
         if not ticket:
-            await interaction.followup.send("❌ Запись о тикете не найдена.", ephemeral=True)
+            if interaction:
+                await interaction.followup.send("❌ Запись о тикете не найдена.", ephemeral=True)
             return
 
         await database.add_rejected_user(ticket["user_id"], reason)
 
-        guild = interaction.guild
+        guild = target_channel.guild
         applicant = guild.get_member(ticket["user_id"])
         if not applicant:
             try:
@@ -462,12 +548,12 @@ class TicketManager(commands.Cog):
             color=texts.COLOR_DANGER,
             timestamp=discord.utils.utcnow()
         )
-        embed.add_field(name="🛡️ Модератор", value=interaction.user.mention, inline=True)
+        embed.add_field(name="🛡️ Модератор", value=moderator_text, inline=True)
         embed.add_field(name="📄 Причина отказа", value=f"```\n{reason}\n```", inline=False)
         embed.add_field(name="⏳ Повторная подача", value="Подать повторную заявку можно через **3 дня**.", inline=False)
         embed.set_footer(text="OnyxTicketTool")
 
-        await interaction.channel.send(
+        await target_channel.send(
             content=applicant.mention if applicant else None,
             embed=embed
         )
@@ -477,7 +563,7 @@ class TicketManager(commands.Cog):
                 dm_embed = discord.Embed(
                     title="❌ Ваша заявка отклонена",
                     description=(
-                        f"Ваша заявка на сервере **{guild.name}** была отклонена модератором {interaction.user.mention}.\n\n"
+                        f"Ваша заявка на сервере **{guild.name}** была отклонена ({moderator_text}).\n\n"
                         f"**Причина отказа:**\n{reason}\n\n"
                         "Подать повторную заявку вы сможете через **3 дня**."
                     ),
@@ -487,14 +573,98 @@ class TicketManager(commands.Cog):
             except (discord.Forbidden, discord.HTTPException):
                 pass
 
-        await interaction.channel.send("⏳ **Заявка отклонена.** Канал будет залогирован и автоматически удален через 5 секунд...")
+        await target_channel.send("⏳ **Заявка отклонена.** Канал будет залогирован и автоматически удален через 5 секунд...")
 
         await asyncio.sleep(5)
         await self._archive_and_delete_channel(
-            channel=interaction.channel,
+            channel=target_channel,
             ticket=ticket,
-            closer=interaction.user
+            closer=closer
         )
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message):
+        if message.author.bot or not message.guild:
+            return
+
+        quiz = self.active_quizzes.get(message.channel.id)
+        if not quiz or message.author.id != quiz["user_id"]:
+            return
+
+        if quiz.get("processing"):
+            return
+
+        quiz["processing"] = True
+        try:
+            async with message.channel.typing():
+                q_idx = quiz["current_index"]
+                current_q = quiz["questions"][q_idx]
+
+                is_correct, feedback = await ai_reviewer.check_player_answer(
+                    question=current_q["question"],
+                    criteria=current_q["criteria"],
+                    player_answer=message.content
+                )
+
+                if is_correct:
+                    del self.active_quizzes[message.channel.id]
+                    success_embed = discord.Embed(
+                        title="🎉 Ответ принят!",
+                        description=f"✅ {feedback}\n\nВы успешно подтвердили знание правил сервера. Одобряем вашу заявку...",
+                        color=texts.COLOR_SUCCESS
+                    )
+                    await message.channel.send(embed=success_embed)
+                    await self.process_application_acceptance(
+                        channel=message.channel,
+                        moderator_mention="🤖 Onyx AI (Автопроверка)"
+                    )
+                    return
+
+                if q_idx + 1 < len(quiz["questions"]):
+                    quiz["current_index"] += 1
+                    next_q = quiz["questions"][quiz["current_index"]]["question"]
+                    q_num = quiz["current_index"] + 1
+
+                    fail_embed = discord.Embed(
+                        title=f"❌ Ответ не совсем точный (Вопрос {q_idx + 1}/3)",
+                        description=f"{feedback}\n\nПопробуйте ответить на следующий вопрос!\n📖 [Вики правил Onyx](https://dedys-s-organization.gitbook.io/onyx-wiki/pravila-servera/vstuplenie)",
+                        color=texts.COLOR_WARNING
+                    )
+                    fail_embed.add_field(name=f"❓ Вопрос {q_num} из 3", value=f"**{next_q}**", inline=False)
+                    await message.channel.send(embed=fail_embed)
+                else:
+                    del self.active_quizzes[message.channel.id]
+                    if config.AI_AUTO_REJECT_FAILED:
+                        fail_embed = discord.Embed(
+                            title="⛔ Тест не пройден",
+                            description=f"{feedback}\n\nК сожалению, вы не смогли правильно ответить ни на один из 3 вопросов. Заявка отклонена.",
+                            color=texts.COLOR_DANGER
+                        )
+                        await message.channel.send(embed=fail_embed)
+                        await self.process_application_rejection(
+                            channel=message.channel,
+                            reason="Не сдан тест на знание правил (0 из 3 правильных ответов)",
+                            moderator_mention="🤖 Onyx AI (Автопроверка)"
+                        )
+                    else:
+                        staff_role = message.guild.get_role(config.ROLE_APP_PING_ID)
+                        staff_ping = staff_role.mention if staff_role else "Администрация"
+                        staff_embed = discord.Embed(
+                            title="⚠️ Контрольные вопросы завершены",
+                            description=(
+                                f"{feedback}\n\n"
+                                f"Кандидат {message.author.mention} не ответил верно на 3 вопроса.\n"
+                                f"Решение передано администрации сервера."
+                            ),
+                            color=texts.COLOR_WARNING
+                        )
+                        await message.channel.send(
+                            content=f"⚠️ {staff_ping} Кандидат {message.author.mention} не сдал контрольные вопросы по правилам. Примите решение вручную.",
+                            embed=staff_embed
+                        )
+        finally:
+            if message.channel.id in self.active_quizzes:
+                self.active_quizzes[message.channel.id]["processing"] = False
 
     async def close_and_delete_ticket(self, interaction: discord.Interaction):
         channel = interaction.channel
@@ -510,6 +680,9 @@ class TicketManager(commands.Cog):
         ticket: dict | None,
         closer: discord.User | discord.Member
     ):
+        if channel.id in self.active_quizzes:
+            del self.active_quizzes[channel.id]
+
         await database.close_ticket(channel.id, closer.id)
 
         if config.ENABLE_LOGS and config.LOG_CHANNEL_ID:

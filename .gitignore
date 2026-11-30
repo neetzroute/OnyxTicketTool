@@ -16,5 +16,6 @@ target/
 *.jar
 *.class
 .idea/
+.openidea/
 *.iml
 .vscode/

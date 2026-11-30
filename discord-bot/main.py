@@ -53,14 +53,15 @@ class OnyxTicketBot(commands.Bot):
         logger.info(f"Бот успешно авторизован как: {self.user} (ID: {self.user.id})")
         logger.info(f"Подключено серверов: {len(self.guilds)}")
         logger.info(f"Supabase Whitelist: {'ПОДКЛЮЧЕН (' + config.SUPABASE_URL + ')' if config.SUPABASE_URL else 'НЕ НАСТРОЕН'}")
+        logger.info(f"ИИ-проверка заявок (Gemini): {'АКТИВНА (' + config.AI_MODEL_NAME + ')' if config.GEMINI_API_KEY else 'ВЫКЛЮЧЕНА (нет GEMINI_API_KEY)'}")
         del_log_target = config.DELETED_LOG_CHANNEL_ID or config.LOG_CHANNEL_ID
         logger.info(f"Система логов тикетов: {'ВКЛЮЧЕНА (Канал: ' + str(config.LOG_CHANNEL_ID) + ')' if config.ENABLE_LOGS else 'ОТКЛЮЧЕНА'}")
         logger.info(f"Логи удалений сообщений: {'ВКЛЮЧЕНЫ (Канал: ' + str(del_log_target) + ')' if del_log_target else 'ОТКЛЮЧЕНЫ'}")
         logger.info("=" * 60)
 
         activity = discord.Activity(
-            type=discord.ActivityType.watching,
-            name="заявки и тикеты (/setup-tickets)"
+            type=discord.ActivityType.playing,
+            name="Onyx - лучший сервер СНГ"
         )
         await self.change_presence(status=discord.Status.online, activity=activity)
 
