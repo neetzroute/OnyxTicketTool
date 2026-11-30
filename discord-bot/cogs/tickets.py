@@ -1,5 +1,6 @@
 import io
 import re
+import json
 import asyncio
 import logging
 from datetime import datetime
@@ -11,12 +12,12 @@ import config
 import texts
 import database
 import supabase_client
-import ai_reviewer
 from views.tickets import (
     MainMenuTicketView,
     AppTicketView,
     StandardTicketView,
-    CloseConfirmView
+    CloseConfirmView,
+    RulesQuizPromptView
 )
 
 logger = logging.getLogger("OnyxBot.Tickets")
@@ -41,7 +42,7 @@ def format_datetime(dt_val) -> str:
 class TicketManager(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        self.active_quizzes = {}
+        self.pending_applications = {}
 
     @app_commands.command(
         name="setup-tickets",
@@ -129,84 +130,60 @@ class TicketManager(commands.Cog):
             await interaction.followup.send("❌ Не удалось создать канал тикета. Проверьте права бота.", ephemeral=True)
             return
 
+        app_data = {
+            "nickname": nickname,
+            "q1": q1,
+            "q2": q2,
+            "q3": q3,
+            "q4": q4
+        }
+
         await database.create_ticket(
             channel_id=channel.id,
             guild_id=guild.id,
             user_id=interaction.user.id,
             ticket_type="app",
-            minecraft_nick=nickname
+            minecraft_nick=nickname,
+            app_data=json.dumps(app_data, ensure_ascii=False)
         )
+        self.pending_applications[channel.id] = app_data
 
-        embed = discord.Embed(
+        app_embed = discord.Embed(
             title=texts.APP_CHANNEL_EMBED_TITLE,
             description=texts.APP_CHANNEL_EMBED_DESC,
             color=texts.COLOR_PRIMARY,
             timestamp=discord.utils.utcnow()
         )
-        embed.add_field(name="🎮 Игровой никнейм", value=f"`{nickname}`", inline=True)
-        embed.add_field(name="👤 Discord аккаунт", value=f"{interaction.user.mention} (`{interaction.user}`)", inline=True)
-        embed.add_field(name="🆔 ID автора", value=f"`{interaction.user.id}`", inline=True)
-        embed.add_field(name=f"📋 {texts.APP_FIELD_Q1_LABEL}", value=f"```\n{q1}\n```", inline=False)
-        embed.add_field(name=f"📋 {texts.APP_FIELD_Q2_LABEL}", value=f"```\n{q2}\n```", inline=False)
-        embed.add_field(name=f"📋 {texts.APP_FIELD_Q3_LABEL}", value=f"```\n{q3}\n```", inline=False)
-        embed.add_field(name=f"📋 {texts.APP_FIELD_Q4_LABEL}", value=f"```\n{q4}\n```", inline=False)
-        embed.set_footer(text="OnyxTicketTool • Заявка на рассмотрении")
+        app_embed.add_field(name="🎮 Игровой никнейм", value=f"`{nickname}`", inline=True)
+        app_embed.add_field(name="👤 Discord аккаунт", value=f"{interaction.user.mention} (`{interaction.user}`)", inline=True)
+        app_embed.add_field(name="🆔 ID автора", value=f"`{interaction.user.id}`", inline=True)
+        app_embed.add_field(name=f"📋 {texts.APP_FIELD_Q1_LABEL}", value=f"```\n{q1}\n```", inline=False)
+        app_embed.add_field(name=f"📋 {texts.APP_FIELD_Q2_LABEL}", value=f"```\n{q2}\n```", inline=False)
+        app_embed.add_field(name=f"📋 {texts.APP_FIELD_Q3_LABEL}", value=f"```\n{q3}\n```", inline=False)
+        app_embed.add_field(name=f"📋 {texts.APP_FIELD_Q4_LABEL}", value=f"```\n{q4}\n```", inline=False)
+        app_embed.set_footer(text="OnyxTicketTool • Анкета кандидата")
+        await channel.send(embed=app_embed)
 
-        ping_text = f"<@&{config.ROLE_APP_PING_ID}> {interaction.user.mention}" if staff_role else interaction.user.mention
-        view = AppTicketView(self)
-        await channel.send(content=ping_text, embed=embed, view=view)
+        intro_embed = discord.Embed(
+            title="📋 Проверка знаний правил сервера",
+            description=(
+                f"Приветствуем, {interaction.user.mention}!\n\n"
+                "Ваша анкета сохранена выше. Для завершения подачи заявки "
+                "вам необходимо пройти короткий опросник по правилам сервера (**3 вопроса**).\n\n"
+                "📖 **[Вики правил сервера Onyx](https://dedys-s-organization.gitbook.io/onyx-wiki/pravila-servera/vstuplenie)**\n\n"
+                "Нажмите на кнопку **«📝 Пройти опросник»** ниже, чтобы открыть окно с вопросами."
+            ),
+            color=texts.COLOR_PRIMARY
+        )
+        intro_embed.set_footer(text="OnyxTicketTool • Опросник по правилам")
+        view = RulesQuizPromptView(self)
+        await channel.send(content=interaction.user.mention, embed=intro_embed, view=view)
 
         await interaction.followup.send(
             f"✅ Ваша заявка успешно создана в канале {channel.mention}!",
             ephemeral=True
         )
 
-        asyncio.create_task(self._start_ai_review(channel, interaction.user, nickname, q1))
-
-    async def _start_ai_review(self, channel: discord.TextChannel, applicant: discord.User | discord.Member, nickname: str, age_text: str):
-        if not config.GEMINI_API_KEY:
-            return
-
-        age = ai_reviewer.extract_age(age_text)
-        if age is not None and age < 13:
-            staff_role = channel.guild.get_role(config.ROLE_APP_PING_ID)
-            staff_ping = staff_role.mention if staff_role else "Администрация"
-            warning_embed = discord.Embed(
-                title="⚠️ Возрастной порог (< 13 лет)",
-                description=(
-                    f"Кандидат {applicant.mention} указал возраст: **{age} лет** (минимальный порог: 13 лет).\n"
-                    f"Автоматическая проверка приостановлена. {staff_ping}, примите решение вручную."
-                ),
-                color=texts.COLOR_WARNING
-            )
-            await channel.send(content=f"⚠️ {staff_ping}", embed=warning_embed)
-            return
-
-        questions = await ai_reviewer.generate_quiz()
-        self.active_quizzes[channel.id] = {
-            "user_id": applicant.id,
-            "nickname": nickname,
-            "questions": questions,
-            "current_index": 0,
-            "processing": False
-        }
-
-        quiz_embed = discord.Embed(
-            title="🤖 Проверка знаний правил сервера",
-            description=(
-                f"👋 Привет, {applicant.mention}!\n\n"
-                "Перед вступлением на сервер ознакомьтесь с правилами проекта:\n"
-                "📖 **[Вики правил Onyx](https://dedys-s-organization.gitbook.io/onyx-wiki/pravila-servera/vstuplenie)**\n\n"
-                "Я задам вам **3 контрольных вопроса** по правилам (по очереди).\n"
-                "Для прохождения достаточно правильно ответить **хотя бы на 1 вопрос**!\n"
-                "Отвечайте прямо в этот чат своими словами."
-            ),
-            color=texts.COLOR_PRIMARY
-        )
-        first_q = questions[0]["question"]
-        quiz_embed.add_field(name="❓ Вопрос 1 из 3", value=f"**{first_q}**", inline=False)
-        quiz_embed.set_footer(text="Onyx AI Reviewer • Ответы есть на вики правил")
-        await channel.send(embed=quiz_embed)
 
     async def create_support_channel(
         self,
@@ -405,8 +382,7 @@ class TicketManager(commands.Cog):
         if not target_channel or not closer:
             return
 
-        if target_channel.id in self.active_quizzes:
-            del self.active_quizzes[target_channel.id]
+        self.pending_applications.pop(target_channel.id, None)
 
         ticket = await database.get_ticket(target_channel.id)
         if not ticket:
@@ -523,8 +499,7 @@ class TicketManager(commands.Cog):
         if not target_channel or not closer:
             return
 
-        if target_channel.id in self.active_quizzes:
-            del self.active_quizzes[target_channel.id]
+        self.pending_applications.pop(target_channel.id, None)
 
         ticket = await database.get_ticket(target_channel.id)
         if not ticket:
@@ -582,89 +557,46 @@ class TicketManager(commands.Cog):
             closer=closer
         )
 
-    @commands.Cog.listener()
-    async def on_message(self, message: discord.Message):
-        if message.author.bot or not message.guild:
-            return
-
-        quiz = self.active_quizzes.get(message.channel.id)
-        if not quiz or message.author.id != quiz["user_id"]:
-            return
-
-        if quiz.get("processing"):
-            return
-
-        quiz["processing"] = True
+    async def process_quiz_submission(
+        self,
+        interaction: discord.Interaction,
+        questions: list,
+        answers: list
+    ):
         try:
-            async with message.channel.typing():
-                q_idx = quiz["current_index"]
-                current_q = quiz["questions"][q_idx]
+            if interaction.message:
+                await interaction.message.edit(view=None)
+        except Exception:
+            pass
 
-                is_correct, feedback = await ai_reviewer.check_player_answer(
-                    question=current_q["question"],
-                    criteria=current_q["criteria"],
-                    player_answer=message.content
-                )
+        quiz_embed = discord.Embed(
+            title="📋 Ответы кандидата на вопросы по правилам",
+            description=(
+                f"Кандидат {interaction.user.mention} заполнил опросник по правилам проекта.\n"
+                "Ознакомьтесь с ответами ниже и анкетой выше, затем примите решение."
+            ),
+            color=texts.COLOR_PRIMARY,
+            timestamp=discord.utils.utcnow()
+        )
 
-                if is_correct:
-                    del self.active_quizzes[message.channel.id]
-                    success_embed = discord.Embed(
-                        title="🎉 Ответ принят!",
-                        description=f"✅ {feedback}\n\nВы успешно подтвердили знание правил сервера. Одобряем вашу заявку...",
-                        color=texts.COLOR_SUCCESS
-                    )
-                    await message.channel.send(embed=success_embed)
-                    await self.process_application_acceptance(
-                        channel=message.channel,
-                        moderator_mention="🤖 Onyx AI (Автопроверка)"
-                    )
-                    return
+        for i, (q, ans) in enumerate(zip(questions, answers), start=1):
+            quiz_embed.add_field(
+                name=f"❓ {q['question']}",
+                value=f"```\n{ans}\n```",
+                inline=False
+            )
 
-                if q_idx + 1 < len(quiz["questions"]):
-                    quiz["current_index"] += 1
-                    next_q = quiz["questions"][quiz["current_index"]]["question"]
-                    q_num = quiz["current_index"] + 1
+        quiz_embed.set_footer(text="OnyxTicketTool • Ожидает решения модерации")
 
-                    fail_embed = discord.Embed(
-                        title=f"❌ Ответ не совсем точный (Вопрос {q_idx + 1}/3)",
-                        description=f"{feedback}\n\nПопробуйте ответить на следующий вопрос!\n📖 [Вики правил Onyx](https://dedys-s-organization.gitbook.io/onyx-wiki/pravila-servera/vstuplenie)",
-                        color=texts.COLOR_WARNING
-                    )
-                    fail_embed.add_field(name=f"❓ Вопрос {q_num} из 3", value=f"**{next_q}**", inline=False)
-                    await message.channel.send(embed=fail_embed)
-                else:
-                    del self.active_quizzes[message.channel.id]
-                    if config.AI_AUTO_REJECT_FAILED:
-                        fail_embed = discord.Embed(
-                            title="⛔ Тест не пройден",
-                            description=f"{feedback}\n\nК сожалению, вы не смогли правильно ответить ни на один из 3 вопросов. Заявка отклонена.",
-                            color=texts.COLOR_DANGER
-                        )
-                        await message.channel.send(embed=fail_embed)
-                        await self.process_application_rejection(
-                            channel=message.channel,
-                            reason="Не сдан тест на знание правил (0 из 3 правильных ответов)",
-                            moderator_mention="🤖 Onyx AI (Автопроверка)"
-                        )
-                    else:
-                        staff_role = message.guild.get_role(config.ROLE_APP_PING_ID)
-                        staff_ping = staff_role.mention if staff_role else "Администрация"
-                        staff_embed = discord.Embed(
-                            title="⚠️ Контрольные вопросы завершены",
-                            description=(
-                                f"{feedback}\n\n"
-                                f"Кандидат {message.author.mention} не ответил верно на 3 вопроса.\n"
-                                f"Решение передано администрации сервера."
-                            ),
-                            color=texts.COLOR_WARNING
-                        )
-                        await message.channel.send(
-                            content=f"⚠️ {staff_ping} Кандидат {message.author.mention} не сдал контрольные вопросы по правилам. Примите решение вручную.",
-                            embed=staff_embed
-                        )
-        finally:
-            if message.channel.id in self.active_quizzes:
-                self.active_quizzes[message.channel.id]["processing"] = False
+        staff_role = interaction.guild.get_role(config.ROLE_APP_PING_ID)
+        staff_ping = f"<@&{config.ROLE_APP_PING_ID}> {interaction.user.mention}" if staff_role else interaction.user.mention
+        view = AppTicketView(self)
+
+        await interaction.response.send_message(
+            content=staff_ping,
+            embed=quiz_embed,
+            view=view
+        )
 
     async def close_and_delete_ticket(self, interaction: discord.Interaction):
         channel = interaction.channel
@@ -680,8 +612,7 @@ class TicketManager(commands.Cog):
         ticket: dict | None,
         closer: discord.User | discord.Member
     ):
-        if channel.id in self.active_quizzes:
-            del self.active_quizzes[channel.id]
+        self.pending_applications.pop(channel.id, None)
 
         await database.close_ticket(channel.id, closer.id)
 
@@ -740,13 +671,27 @@ class TicketManager(commands.Cog):
         for msg in messages:
             timestamp = msg.created_at.strftime("%d.%m.%Y %H:%M:%S")
             author_tag = f"{msg.author.name} (ID: {msg.author.id})"
-            content = msg.clean_content or "[Вложение / Системное сообщение]"
 
             lines.append(f"[{timestamp}] {author_tag}:")
-            lines.append(f"  {content}")
+            if msg.clean_content:
+                lines.append(f"  {msg.clean_content}")
+
+            for emb in msg.embeds:
+                if emb.title:
+                    lines.append(f"  [Embed: {emb.title}]")
+                if emb.description:
+                    for d_line in emb.description.splitlines():
+                        lines.append(f"    {d_line}")
+                for field in emb.fields:
+                    lines.append(f"    • {field.name}:")
+                    for f_line in field.value.splitlines():
+                        lines.append(f"      {f_line}")
 
             for att in msg.attachments:
                 lines.append(f"  📎 Вложение: {att.filename} -> {att.url}")
+
+            if not msg.clean_content and not msg.embeds and not msg.attachments:
+                lines.append("  [Системное сообщение]")
 
             lines.append("")
 

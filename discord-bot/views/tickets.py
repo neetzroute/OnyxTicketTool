@@ -4,7 +4,8 @@ from discord import ui
 import config
 import texts
 import database
-from views.modals import ApplicationModal, SupportModal, TerrorModal, RejectReasonModal
+import random
+from views.modals import ApplicationModal, SupportModal, TerrorModal, RejectReasonModal, RulesQuizModal
 
 def has_app_review_permission(member: discord.Member) -> bool:
     if member.guild_permissions.administrator:
@@ -234,3 +235,55 @@ class CloseConfirmView(ui.View):
         for child in self.children:
             child.disabled = True
         await interaction.response.edit_message(content="Действие отменено.", view=None)
+
+
+class RulesQuizPromptView(ui.View):
+    def __init__(self, ticket_manager=None):
+        super().__init__(timeout=None)
+        self.ticket_manager = ticket_manager
+
+    @ui.button(
+        label="Пройти опросник",
+        style=discord.ButtonStyle.primary,
+        emoji="📝",
+        custom_id="onyx_btn_start_quiz"
+    )
+    async def btn_start_quiz(self, interaction: discord.Interaction, button: ui.Button):
+        ticket = await database.get_ticket(interaction.channel_id)
+        if ticket and interaction.user.id != ticket.get("user_id"):
+            await interaction.response.send_message(
+                "⛔ Этот опросник предназначен только для автора заявки.",
+                ephemeral=True
+            )
+            return
+
+        manager = self.ticket_manager or interaction.client.get_cog("TicketManager")
+        questions = random.sample(texts.QUIZ_QUESTIONS, 3)
+        modal = RulesQuizModal(manager, questions)
+        await interaction.response.send_modal(modal)
+
+    @ui.button(
+        label=texts.BTN_CLOSE_LABEL,
+        style=discord.ButtonStyle.secondary,
+        emoji="🔒",
+        custom_id="onyx_btn_close_quiz"
+    )
+    async def btn_close_callback(self, interaction: discord.Interaction, button: ui.Button):
+        await interaction.response.defer(ephemeral=True)
+        ticket = await database.get_ticket(interaction.channel_id)
+        if not ticket:
+            await interaction.followup.send("❌ Информация о тикете не найдена.", ephemeral=True)
+            return
+
+        member = interaction.user
+        if not isinstance(member, discord.Member) or not has_close_permission(member, ticket):
+            await interaction.followup.send(texts.MSG_NO_PERMS_CLOSE, ephemeral=True)
+            return
+
+        manager = self.ticket_manager or interaction.client.get_cog("TicketManager")
+        view = CloseConfirmView(manager)
+        await interaction.followup.send(
+            "⚠️ **Вы уверены, что хотите закрыть и удалить этот тикет?**",
+            view=view,
+            ephemeral=True
+        )

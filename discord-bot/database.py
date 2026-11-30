@@ -16,9 +16,14 @@ async def init_db() -> None:
                 status TEXT NOT NULL DEFAULT 'open',
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 closed_at TIMESTAMP,
-                closed_by INTEGER
+                closed_by INTEGER,
+                app_data TEXT
             )
         """)
+        try:
+            await db.execute("ALTER TABLE tickets ADD COLUMN app_data TEXT")
+        except Exception:
+            pass
         await db.execute("""
             CREATE TABLE IF NOT EXISTS rejected_users (
                 user_id INTEGER PRIMARY KEY,
@@ -33,13 +38,14 @@ async def create_ticket(
     guild_id: int,
     user_id: int,
     ticket_type: str,
-    minecraft_nick: Optional[str] = None
+    minecraft_nick: Optional[str] = None,
+    app_data: Optional[str] = None
 ) -> None:
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("""
-            INSERT INTO tickets (channel_id, guild_id, user_id, ticket_type, minecraft_nick, status, created_at)
-            VALUES (?, ?, ?, ?, ?, 'open', ?)
-        """, (channel_id, guild_id, user_id, ticket_type, minecraft_nick, datetime.utcnow()))
+            INSERT INTO tickets (channel_id, guild_id, user_id, ticket_type, minecraft_nick, status, created_at, app_data)
+            VALUES (?, ?, ?, ?, ?, 'open', ?, ?)
+        """, (channel_id, guild_id, user_id, ticket_type, minecraft_nick, datetime.utcnow(), app_data))
         await db.commit()
 
 async def get_ticket(channel_id: int) -> Optional[Dict[str, Any]]:

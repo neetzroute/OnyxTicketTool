@@ -179,3 +179,48 @@ class RejectReasonModal(ui.Modal, title=texts.MODAL_REJECT_TITLE):
             reason=reason_text,
             message_id=self.message_id
         )
+
+
+class RulesQuizModal(ui.Modal, title="Проверка правил (3 вопроса)"):
+    def __init__(self, ticket_manager, questions: list):
+        super().__init__()
+        self.ticket_manager = ticket_manager
+        self.questions = questions
+
+        self.ans1 = ui.TextInput(
+            label=questions[0]["label"][:45],
+            placeholder="Ваш ответ кратко...",
+            style=discord.TextStyle.short,
+            max_length=200,
+            required=True
+        )
+        self.ans2 = ui.TextInput(
+            label=questions[1]["label"][:45],
+            placeholder="Ваш ответ кратко...",
+            style=discord.TextStyle.short,
+            max_length=200,
+            required=True
+        )
+        self.ans3 = ui.TextInput(
+            label=questions[2]["label"][:45],
+            placeholder="Ваш ответ кратко...",
+            style=discord.TextStyle.short,
+            max_length=200,
+            required=True
+        )
+
+        self.add_item(self.ans1)
+        self.add_item(self.ans2)
+        self.add_item(self.ans3)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        answers = [
+            self.ans1.value.strip(),
+            self.ans2.value.strip(),
+            self.ans3.value.strip()
+        ]
+        await self.ticket_manager.process_quiz_submission(
+            interaction=interaction,
+            questions=self.questions,
+            answers=answers
+        )
