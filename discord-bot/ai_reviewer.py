@@ -37,15 +37,52 @@ def extract_age(text: str) -> int | None:
             pass
     return None
 
+CACHED_WORKING_MODEL = None
+
+async def discover_available_models(session: aiohttp.ClientSession) -> list[str]:
+    discovered = []
+    for ver in ["v1beta", "v1"]:
+        url = f"https://generativelanguage.googleapis.com/{ver}/models?key={config.GEMINI_API_KEY}"
+        try:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    for item in data.get("models", []):
+                        methods = item.get("supportedGenerationMethods", [])
+                        if "generateContent" in methods:
+                            name = item.get("name", "")
+                            if name.startswith("models/"):
+                                name = name[len("models/"):]
+                            if name and name not in discovered:
+                                discovered.append(name)
+        except Exception:
+            pass
+
+    discovered.sort(key=lambda x: (0 if "flash" in x else 1, 0 if "latest" in x else 1))
+    return discovered
+
 async def call_gemini(prompt: str, expect_json: bool = True) -> str:
+    global CACHED_WORKING_MODEL
     if not config.GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY не указан в .env")
 
-    models_to_try = [config.AI_MODEL_NAME, "gemini-3.8-flash", "gemini-2.5-flash", "gemini-1.5-flash"]
-    unique_models = []
-    for m in models_to_try:
-        if m and m not in unique_models:
-            unique_models.append(m)
+    models_to_try = []
+    if CACHED_WORKING_MODEL:
+        models_to_try.append(CACHED_WORKING_MODEL)
+    if config.AI_MODEL_NAME:
+        models_to_try.append(config.AI_MODEL_NAME)
+
+    defaults = [
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-pro-latest"
+    ]
+    for d in defaults:
+        if d not in models_to_try:
+            models_to_try.append(d)
 
     payload = {
         "contents": [
@@ -62,29 +99,50 @@ async def call_gemini(prompt: str, expect_json: bool = True) -> str:
 
     last_error = None
     async with aiohttp.ClientSession() as session:
-        for model in unique_models:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={config.GEMINI_API_KEY}"
-            try:
-                async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=25)) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        candidates = data.get("candidates", [])
-                        if not candidates:
-                            raise RuntimeError("Gemini вернул пустой список candidates")
-                        parts = candidates[0].get("content", {}).get("parts", [])
-                        if not parts:
-                            raise RuntimeError("Gemini вернул пустой parts")
-                        return parts[0].get("text", "")
-                    elif resp.status == 404:
-                        last_error = await resp.text()
-                        continue
-                    else:
-                        err_text = await resp.text()
-                        raise RuntimeError(f"Gemini API error {resp.status}: {err_text}")
-            except Exception as e:
-                if model == unique_models[-1]:
-                    raise e
-                last_error = e
+        for model in models_to_try:
+            for ver in ["v1beta", "v1"]:
+                url = f"https://generativelanguage.googleapis.com/{ver}/models/{model}:generateContent?key={config.GEMINI_API_KEY}"
+                try:
+                    async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=25)) as resp:
+                        if resp.status == 200:
+                            data = await resp.json()
+                            candidates = data.get("candidates", [])
+                            if not candidates:
+                                raise RuntimeError("Gemini вернул пустой список candidates")
+                            parts = candidates[0].get("content", {}).get("parts", [])
+                            if not parts:
+                                raise RuntimeError("Gemini вернул пустой parts")
+                            CACHED_WORKING_MODEL = model
+                            return parts[0].get("text", "")
+                        elif resp.status == 404:
+                            last_error = await resp.text()
+                            continue
+                        else:
+                            err_text = await resp.text()
+                            raise RuntimeError(f"Gemini API error {resp.status}: {err_text}")
+                except Exception as e:
+                    last_error = e
+
+        discovered = await discover_available_models(session)
+        logger.info(f"Обнаружены доступные модели в API: {discovered}")
+        for model in discovered:
+            if model in models_to_try:
+                continue
+            for ver in ["v1beta", "v1"]:
+                url = f"https://generativelanguage.googleapis.com/{ver}/models/{model}:generateContent?key={config.GEMINI_API_KEY}"
+                try:
+                    async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=25)) as resp:
+                        if resp.status == 200:
+                            data = await resp.json()
+                            candidates = data.get("candidates", [])
+                            if candidates:
+                                parts = candidates[0].get("content", {}).get("parts", [])
+                                if parts:
+                                    CACHED_WORKING_MODEL = model
+                                    logger.info(f"Успешно выбрана рабочая модель: {model}")
+                                    return parts[0].get("text", "")
+                except Exception:
+                    continue
 
     raise RuntimeError(f"Не удалось получить ответ ни от одной модели Gemini: {last_error}")
 

@@ -53,7 +53,7 @@ SUPABASE_TABLE = get_env_str("SUPABASE_TABLE", "whitelist")
 
 GEMINI_API_KEY = get_env_str("GEMINI_API_KEY")
 AI_AUTO_REJECT_FAILED = get_env_bool("AI_AUTO_REJECT_FAILED", False)
-AI_MODEL_NAME = get_env_str("AI_MODEL_NAME", "gemini-3.8-flash")
+AI_MODEL_NAME = get_env_str("AI_MODEL_NAME", "gemini-flash-latest")
 
 ENABLE_LOGS = get_env_bool("ENABLE_LOGS", True)
 LOG_CHANNEL_ID = get_optional_int("LOG_CHANNEL_ID")
